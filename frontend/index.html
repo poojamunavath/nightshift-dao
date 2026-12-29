@@ -1,0 +1,78 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>NightShift DAO</title>
+<script src="https://cdn.jsdelivr.net/npm/ethers@6.13.4/dist/ethers.umd.min.js"></script>
+<style>
+:root{--bg:#0b0b1a;--sf:#14142b;--ln:#2a2a4a;--ac:#a78bfa;--ac2:#22d3ee;--tx:#f2f2f7;--mu:#a0a0b8}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--tx);font-family:'Segoe UI',system-ui,sans-serif}
+.w{max-width:960px;margin:auto;padding:20px}
+h1{margin:0 0 4px;background:linear-gradient(135deg,var(--ac),var(--ac2));-webkit-background-clip:text;background-clip:text;color:transparent}
+.g{display:grid;gap:14px;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));margin:16px 0}
+.c{background:var(--sf);border:1px solid var(--ln);border-radius:14px;padding:16px}
+.c small{color:var(--mu);display:block}.c b{font-size:22px}
+button,select,input{font:inherit;border-radius:10px;border:1px solid var(--ln);background:#0e0e22;color:var(--tx);padding:9px 12px}
+button{cursor:pointer;background:linear-gradient(135deg,var(--ac),var(--ac2));color:#000;font-weight:700;border:0}
+button.o{background:none;color:var(--tx);border:1px solid var(--ac)}
+.r{display:flex;gap:8px;flex-wrap:wrap;align-items:center}.p{margin-top:12px}
+.tag{padding:2px 10px;border-radius:99px;font-size:12px;font-weight:700;background:var(--ac);color:#000}
+#t{position:fixed;bottom:16px;left:50%;transform:translateX(-50%);background:#331;border:1px solid #fa0;padding:10px 16px;border-radius:10px;display:none;max-width:90%}
+</style></head><body><div class="w">
+<h1>NightShift DAO</h1><div style="color:var(--mu)">Local demo dashboard: members propose, vote and fund the night canteen</div>
+<div class="r" style="margin-top:14px">Acting as: <select id="who"></select> <span id="addr" style="color:var(--mu);font-size:13px"></span></div>
+<div class="g">
+ <div class="c"><small>Your SHIFT tokens</small><b id="bal">-</b></div>
+ <div class="c"><small>Your voting power</small><b id="vp">-</b></div>
+ <div class="c"><small>DAO treasury (ETH)</small><b id="tr">-</b></div>
+ <div class="c"><small>Current block</small><b id="bk">-</b></div>
+</div>
+<div class="c"><b>New proposal</b>
+ <div class="r p"><select id="to"></select><input id="amt" type="number" value="1" min="0" step="0.1" style="width:90px"> ETH
+ <input id="why" placeholder="Reason, e.g. Night canteen" style="flex:1;min-width:160px"><button id="go">Propose</button></div></div>
+<div class="r p">Fast-forward the chain: <button class="o" onclick="mine(2)">+2 blocks</button><button class="o" onclick="mine(21)">+21 blocks</button>
+ <span style="color:var(--mu);font-size:13px">(voting opens after 1 block and lasts 20 blocks)</span></div>
+<h3>Proposals</h3><div id="list"></div></div><div id="t"></div>
+<script>
+const ST=["Pending","Active","Canceled","Defeated","Succeeded","Queued","Expired","Executed"];
+const NAMES=["Deployer","Alice","Bob","Carol","Canteen wallet"];
+let cfg,provider,who=1,P={},ACC=[];
+const $=id=>document.getElementById(id);
+const fmt=v=>Number(ethers.formatEther(v)).toLocaleString(undefined,{maximumFractionDigits:3});
+function toast(m){const t=$("t");t.textContent=m;t.style.display="block";clearTimeout(toast.h);toast.h=setTimeout(()=>t.style.display="none",6000)}
+async function run(fn){try{await fn();await refresh()}catch(e){toast(e.reason||e.shortMessage||e.message)}}
+async function ctx(){const s=await provider.getSigner(who);const mk=k=>new ethers.Contract(cfg[k].address,cfg[k].abi,s);return{s,token:mk("token"),gov:mk("governor"),tr:mk("treasury")}}
+async function refresh(){
+ const {s,token,gov,tr}=await ctx();const a=await s.getAddress();
+ $("addr").textContent=a;
+ $("bal").textContent=fmt(await token.balanceOf(a));
+ $("vp").textContent=fmt(await token.getVotes(a));
+ $("tr").textContent=fmt(await provider.getBalance(cfg.treasury.address));
+ $("bk").textContent=await provider.getBlockNumber();
+ const evs=(await gov.queryFilter(gov.filters.ProposalCreated())).reverse();
+ let h="";P={};
+ for(const e of evs){
+  const x=e.args,id=x.proposalId.toString();P[id]=x;
+  const st=Number(await gov.state(id)),v=await gov.proposalVotes(id);
+  const d=tr.interface.decodeFunctionData("pay",x.calldatas[0]);
+  const nm=NAMES[ACC.indexOf(d[0].toLowerCase())]||d[0].slice(0,8);
+  h+=`<div class="c p"><div class="r"><span class="tag">${ST[st]}</span><b>${x.description.replace(/ #\d+$/,"")}</b> <span style="color:var(--mu)">pay ${fmt(d[1])} ETH to ${nm}</span></div>
+  <div style="margin:8px 0;color:var(--mu)">For ${fmt(v.forVotes)} · Against ${fmt(v.againstVotes)} · Abstain ${fmt(v.abstainVotes)}</div>
+  <div class="r">${st==1?`<button onclick="vote('${id}',1)">Vote For</button><button class="o" onclick="vote('${id}',0)">Against</button><button class="o" onclick="vote('${id}',2)">Abstain</button>`:""}${st==4?`<button onclick="exec('${id}')">Execute</button>`:""}</div></div>`;
+ }
+ $("list").innerHTML=h||'<div style="color:var(--mu)">No proposals yet. Create the first one above.</div>';
+}
+function vote(id,s){run(async()=>{const {gov}=await ctx();await(await gov.castVote(id,s)).wait()})}
+function exec(id){run(async()=>{const {gov}=await ctx();const x=P[id];await(await gov.execute(x.targets,x.values,x.calldatas,ethers.id(x.description))).wait()})}
+function mine(n){run(()=>provider.send("hardhat_mine",["0x"+n.toString(16)]))}
+$("go").onclick=()=>run(async()=>{
+ const {gov,tr}=await ctx();const why=$("why").value.trim()||"Untitled";
+ const data=tr.interface.encodeFunctionData("pay",[$("to").value,ethers.parseEther($("amt").value||"0"),why]);
+ await(await gov.propose([cfg.treasury.address],[0],[data],why+" #"+Math.floor(Math.random()*1000))).wait();$("why").value="";
+});
+(async()=>{try{
+ cfg=await(await fetch("contracts.json")).json();
+ provider=new ethers.JsonRpcProvider("http://127.0.0.1:8545");
+ ACC=(await provider.send("eth_accounts",[])).map(a=>a.toLowerCase());
+ $("who").innerHTML=NAMES.slice(0,4).map((n,i)=>`<option value="${i}" ${i==1?"selected":""}>${n}</option>`).join("");
+ $("to").innerHTML=NAMES.map((n,i)=>i?`<option value="${ACC[i]}" ${i==4?"selected":""}>${n}</option>`:"").join("");
+ $("who").onchange=e=>{who=+e.target.value;run(async()=>{})};
+ await refresh();setInterval(()=>refresh().catch(()=>{}),4000);
+}catch(e){toast("Start the local chain and run the deploy script first. "+e.message)}})();
+</script></body></html>
